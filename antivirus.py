@@ -8,7 +8,9 @@ import threading
 import time
 from pathlib import Path
 
-PATHS = os.environ.get("PATH", "") + ":/opt/homebrew/bin:/usr/local/bin"
+PATHS = os.environ.get("PATH", "")
+if not os.environ.get("TD_BUNDLED"):
+    PATHS += ":/opt/homebrew/bin:/usr/local/bin"
 MAX_SIZE = 2000 * 1024 * 1024  # ClamAV cannot reliably check bigger files.
 BATCH = 50  # Loading the virus list is slow, so many files share one run.
 RETRY_AFTER = 600

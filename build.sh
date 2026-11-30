@@ -6,8 +6,8 @@ cd "$(dirname "$0")"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 app="$work/Torrent for Mac.app"
-dest="/Applications"
-[[ -w "$dest" ]] || dest="$HOME/Applications"
+dest="${DEST:-/Applications}"
+[[ -w "$dest" || -n "$DEST" ]] || dest="$HOME/Applications"
 mkdir -p "$dest"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/public" "$work/AppIcon.iconset"
 

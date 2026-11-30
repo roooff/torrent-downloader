@@ -90,8 +90,10 @@ def start_engine():
     config.chmod(0o600)
     config.write_text(f"rpc-secret={rpc_secret}\n")
 
+    # The packaged app brings its own list of trusted certificates.
+    certificates = [f"--ca-certificate={os.environ['TD_CA']}"] if os.environ.get("TD_CA") else []
     process = subprocess.Popen([
-        aria2, f"--conf-path={config}", "--enable-rpc", f"--rpc-listen-port={port}",
+        aria2, *certificates, f"--conf-path={config}", "--enable-rpc", f"--rpc-listen-port={port}",
         "--rpc-max-request-size=25M", f"--dir={DOWNLOADS}",
         f"--input-file={session}", f"--save-session={session}", "--save-session-interval=5",
         "--continue=true", "--bt-save-metadata=true", "--bt-load-saved-metadata=true",

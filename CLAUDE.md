@@ -21,6 +21,7 @@
 | `public/index.html` | целият интерфейс |
 | `macos/` | прозорецът на приложението (Swift), икона, `Info.plist` |
 | `build.sh` | билд и инсталиране в `/Applications` |
+| `package.sh`, `macos/bundle.py` | самостоятелен `.dmg` в `dist/` (не е в git) |
 | `start.command` | стартиране в браузъра, без билд |
 | `tests/` | тестове |
 | `README.md` | инструкции за хората отвън |

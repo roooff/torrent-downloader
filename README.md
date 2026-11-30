@@ -10,7 +10,18 @@ A small torrent downloader for macOS with a built-in virus check. It is a regula
 - Magnet links and `.torrent` files opened from other apps ask before they start
 - Every finished download is checked with [ClamAV](https://www.clamav.net/). A file with a threat is moved to quarantine and the torrent stops sharing
 
-## Install
+## Download (easiest)
+
+For Macs with Apple Silicon (M1 or newer) and macOS 26 or newer. Nothing else to install.
+
+1. Download `TorrentForMac-arm64.dmg` from the [latest release](https://github.com/roooff/torrent-downloader/releases/latest).
+2. Open it and drag **Torrent for Mac** onto Applications.
+3. Open the app. macOS will say it cannot check it, because it is not signed with a paid Apple account.
+4. Go to System Settings > Privacy & Security, scroll down and press **Open Anyway**. Only needed once.
+
+**🇧🇬** Свали `.dmg` файла, влачи програмата в Applications и я отвори. Ако macOS я спре: System Settings > Privacy & Security > **Open Anyway**.
+
+## Build it yourself
 
 For macOS 13 or newer. Open the **Terminal** app and run these one at a time.
 
@@ -101,4 +112,4 @@ python3 -m unittest discover -s tests
 
 ## License
 
-[MIT](LICENSE). aria2 and ClamAV are separate programs with their own licenses (GPL).
+[MIT](LICENSE). aria2 and ClamAV are separate programs with their own licenses (GPL). The downloadable app includes them, Python and a few libraries; their licenses and source links are inside the app in `Contents/Resources/licenses`.

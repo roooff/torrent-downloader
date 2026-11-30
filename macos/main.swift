@@ -31,7 +31,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
     }
 
     func startServer() {
-        let pythons = ["/opt/homebrew/bin/python3", "/usr/local/bin/python3", "/usr/bin/python3"]
+        // The downloadable app carries its own tools; a locally built one uses Homebrew's.
+        let resources = Bundle.main.resourceURL!.path
+        let bundled = FileManager.default.isExecutableFile(atPath: resources + "/bin/python3")
+        let pythons = bundled ? [resources + "/bin/python3"]
+            : ["/opt/homebrew/bin/python3", "/usr/local/bin/python3", "/usr/bin/python3"]
         guard let python = pythons.first(where: { FileManager.default.isExecutableFile(atPath: $0) }),
               let script = Bundle.main.url(forResource: "app", withExtension: "py") else {
             return fail("Python 3 was not found.")
@@ -41,6 +45,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
         server.arguments = ["-u", "-B", script.path, "--no-browser"]
         var environment = ProcessInfo.processInfo.environment
         environment["TD_PARENT"] = String(ProcessInfo.processInfo.processIdentifier)
+        if bundled {
+            environment["PATH"] = resources + "/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+            environment["PYTHONHOME"] = resources + "/python"
+            environment["TD_CA"] = resources + "/certs/cert.pem"
+            environment["SSL_CERT_FILE"] = resources + "/certs/cert.pem"
+            environment["CVD_CERTS_DIR"] = resources + "/certs/clamav"
+            environment["OPENSSL_CONF"] = "/dev/null"
+            environment["OPENSSL_MODULES"] = Bundle.main.privateFrameworksPath! + "/ossl-modules"
+            environment["TD_BUNDLED"] = "1"
+        }
         server.environment = environment
         server.standardOutput = output
         server.standardError = output
