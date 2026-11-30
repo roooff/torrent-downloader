@@ -216,13 +216,20 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
+def watch_parent(parent):
+    """Quit if the Mac app that started us disappears without saying so."""
+    while os.getppid() == parent:
+        time.sleep(2)
+    os.kill(os.getpid(), signal.SIGTERM)
+
+
 def main():
     url = f"http://127.0.0.1:{PORT}"
     try:
         server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
     except OSError:
         print(f"Port {PORT} is busy. The app may already be running: {url}")
-        return
+        sys.exit(1)
     engine = start_engine()
     global scanner
     scanner = Scanner(STATE)
@@ -232,8 +239,10 @@ def main():
 
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGHUP, stop)
-    print(f"Torrent Downloader is running at {url}\nFiles are saved to {DOWNLOADS}\n"
+    print(f"Torrent for Mac is running at {url}\nFiles are saved to {DOWNLOADS}\n"
           "Press Ctrl+C or close this window to quit.")
+    if os.environ.get("TD_PARENT"):
+        threading.Thread(target=watch_parent, args=(int(os.environ["TD_PARENT"]),), daemon=True).start()
     if "--no-browser" not in sys.argv:
         threading.Timer(0.3, webbrowser.open, [url]).start()
     try:

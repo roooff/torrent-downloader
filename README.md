@@ -1,6 +1,6 @@
-# Torrent Downloader
+# Torrent for Mac
 
-A small torrent downloader for macOS with a built-in virus check. It runs on your own computer and you use it in the browser.
+A small torrent downloader for macOS with a built-in virus check. It is a regular Mac app that runs entirely on your own computer.
 
 - Add a magnet link, a `.torrent` file or the web address of one
 - See progress, speed and peers; pause, resume, remove
@@ -9,7 +9,7 @@ A small torrent downloader for macOS with a built-in virus check. It runs on you
 
 ## Install
 
-You need [Homebrew](https://brew.sh) and Python 3.9 or newer.
+You need [Homebrew](https://brew.sh), the Xcode command line tools (`xcode-select --install`) and Python 3.9 or newer.
 
 ```bash
 brew install aria2 clamav
@@ -20,16 +20,18 @@ git clone https://github.com/roooff/torrent-downloader.git
 ```
 
 ```bash
-./torrent-downloader/start.command
+./torrent-downloader/build.sh
 ```
 
-You can also double-click `start.command`. The app opens at http://127.0.0.1:8765. Files are saved to `~/Downloads/Torrents`.
+This builds **Torrent for Mac** and puts it in Applications. Open it like any other app. It also accepts `.torrent` files and magnet links. Closing the window keeps downloads running; quit with Cmd+Q.
 
-On the first start the virus list is downloaded (about 110 MB) and updated on later starts.
+Without building, `start.command` runs the same thing in your browser at http://127.0.0.1:8765.
+
+Files are saved to `~/Downloads/Torrents`. On the first start the virus list is downloaded (about 110 MB) and updated on later starts.
 
 ## 🇧🇬 Накратко
 
-Инсталирай с `brew install aria2 clamav`, изтегли проекта и натисни два пъти `start.command`. Свалените файлове са в `Downloads/Torrents`. Всеки завършен торент се проверява за вируси.
+Инсталирай с `brew install aria2 clamav`, изтегли проекта и пусни `build.sh`. Програмата **Torrent for Mac** се появява в Applications. Свалените файлове са в `Downloads/Torrents`. Всеки завършен торент се проверява за вируси.
 
 ## What the virus check can and cannot do
 
