@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Torrent Downloader</title>
+<style>
+  :root { --bg:#f5f5f7; --card:#fff; --text:#1d1d1f; --muted:#6e6e73; --line:#d2d2d7; --accent:#0066cc; --good:#248a3d; --bad:#c9342c; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#161618; --card:#222225; --text:#f5f5f7; --muted:#98989d; --line:#3a3a3e; --accent:#4da3ff; --good:#30d158; --bad:#ff6961; }
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:15px/1.45 -apple-system, system-ui, sans-serif; }
+  main { max-width:760px; margin:0 auto; padding:32px 16px; }
+  h1 { font-size:24px; margin:0 0 20px; }
+  form { display:flex; gap:8px; flex-wrap:wrap; }
+  input[type=text] { flex:1; min-width:220px; padding:9px 12px; border:1px solid var(--line); border-radius:8px; background:var(--card); color:var(--text); font:inherit; }
+  button { padding:8px 14px; border:1px solid var(--line); border-radius:8px; background:var(--card); color:var(--text); font:inherit; cursor:pointer; }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+  #message { color:var(--bad); min-height:22px; margin:8px 0; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:14px 16px; margin-bottom:10px; }
+  .name { font-weight:600; overflow-wrap:anywhere; }
+  .info { color:var(--muted); font-size:13px; font-variant-numeric:tabular-nums; }
+  progress { width:100%; height:8px; margin:8px 0 4px; accent-color:var(--accent); }
+  .row { display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; }
+  .actions { display:flex; gap:6px; }
+  .actions button { padding:4px 10px; font-size:13px; }
+  .error { color:var(--bad); font-size:13px; }
+  .empty { color:var(--muted); text-align:center; padding:40px 0; border:1px dashed var(--line); border-radius:12px; }
+  .warn { color:var(--bad); font-size:13px; font-weight:600; }
+  .ok { color:var(--good); font-size:13px; }
+  details { margin-top:8px; font-size:13px; }
+  summary { cursor:pointer; color:var(--muted); }
+  li { overflow-wrap:anywhere; }
+  footer { color:var(--muted); font-size:13px; margin-top:20px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Torrent Downloader</h1>
+  <form id="add">
+    <input type="text" id="link" placeholder="Paste a magnet link or .torrent address" aria-label="Magnet link or torrent address" autocomplete="off">
+    <button class="primary">Download</button>
+    <button type="button" id="choose">Open .torrent file…</button>
+    <input type="file" id="file" accept=".torrent" hidden>
+  </form>
+  <div id="message" role="alert"></div>
+  <p id="antivirus" class="info"></p>
+  <div id="list"></div>
+  <footer>
+    <div class="row"><span id="folder"></span><button type="button" id="open">Show folder</button></div>
+    <p>Finished torrents keep sharing until they have uploaded as much as they downloaded, or for 60 minutes. Removing a download keeps its files on disk.</p>
+  </footer>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const labels = { active:"Downloading", seeding:"Finished · sharing", waiting:"Waiting", paused:"Paused", complete:"Finished", error:"Failed" };
+
+function size(bytes) {
+  const units = ["B","KB","MB","GB","TB"];
+  let i = 0;
+  while (bytes >= 1024 && i < units.length - 1) { bytes /= 1024; i++; }
+  return `${bytes.toFixed(i && bytes < 100 ? 1 : 0)} ${units[i]}`;
+}
+
+function timeLeft(seconds) {
+  if (seconds < 60) return `${Math.ceil(seconds)} s left`;
+  if (seconds < 3600) return `${Math.ceil(seconds / 60)} min left`;
+  return `${Math.floor(seconds / 3600)} h ${Math.floor(seconds % 3600 / 60)} min left`;
+}
+
+async function post(path, body = {}) {
+  $("message").textContent = "";
+  try {
+    const r = await fetch(path, { method:"POST", headers:{ "Content-Type":"application/json", "X-Torrent-App":"1" }, body:JSON.stringify(body) });
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.error);
+    await refresh();
+    return true;
+  } catch (e) {
+    $("message").textContent = e.message;
+    return false;
+  }
+}
+
+// Torrent names come from strangers, so they are only ever inserted as plain text.
+function el(tag, cls, text) {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+const opened = new Set();
+const guards = {
+  ready:"Antivirus is on.",
+  updating:"Antivirus is updating its threat list…",
+  missing:"Antivirus is not installed: files are not being checked for viruses.",
+  "no-database":"Antivirus has no threat list yet: files cannot be checked."
+};
+
+function verdict(scan) {
+  const d = scan.detail;
+  return {
+    scanning:["info", "Checking for viruses…"],
+    clean:["ok", "Antivirus found no threats."],
+    infected:["warn", `Threat found and moved to quarantine. ${d}`],
+    partial:["warn", `Not fully checked: ${d}.`],
+    failed:["warn", `Could not check for viruses: ${d}`],
+    unavailable:["warn", "Not checked for viruses."]
+  }[scan.state];
+}
+
+function contents(d) {
+  const box = el("details");
+  box.open = opened.has(d.id);
+  box.ontoggle = () => box.open ? opened.add(d.id) : opened.delete(d.id);
+  const list = el("ul");
+  for (const f of d.files) {
+    const item = el("li", "", `${f.name} (${size(f.size)})`);
+    if (f.risk) item.append(el("span", "warn", ` ⚠ ${f.risk}`));
+    list.append(item);
+  }
+  if (d.fileCount > d.files.length) list.append(el("li", "", `…and ${d.fileCount - d.files.length} more`));
+  box.append(el("summary", "", `What is inside: ${d.fileCount} file(s)`), list);
+  return box;
+}
+
+let shown = "";
+function render(downloads) {
+  const snapshot = JSON.stringify(downloads);
+  if (snapshot === shown) return;   // avoid replacing buttons while nothing changes
+  shown = snapshot;
+  const cards = downloads.map(d => {
+    const card = el("div", "card");
+    const bar = el("progress");
+    bar.max = d.total || 1;
+    bar.value = d.done;
+    const parts = [labels[d.status] || d.status];
+    if (d.total) parts.push(`${Math.floor(d.done / d.total * 100)}%`, `${size(d.done)} of ${size(d.total)}`);
+    if (d.status === "active") {
+      parts.push(`↓ ${size(d.down)}/s`, `${d.peers} peers`);
+      if (d.down && d.total) parts.push(timeLeft((d.total - d.done) / d.down));
+    }
+    if (d.status === "seeding") parts.push(`↑ ${size(d.up)}/s`);
+
+    const actions = el("div", "actions");
+    const button = (text, path) => {
+      const b = el("button", "", text);
+      b.onclick = () => post(path, { id:d.id });
+      actions.append(b);
+    };
+    if (["active","seeding","waiting"].includes(d.status)) button("Pause", "/api/pause");
+    if (d.status === "paused" && d.scan?.state !== "infected") button("Resume", "/api/resume");
+    button("Remove", "/api/remove");
+
+    const row = el("div", "row");
+    row.append(el("span", "info", parts.join(" · ")), actions);
+    card.append(el("div", "name", d.name), bar, row);
+    if (d.risky) card.append(el("div", "warn", `⚠ Contains ${d.risky} file(s) that can run code. Open only if you trust the source.`));
+    if (d.scan) card.append(el("div", ...verdict(d.scan)));
+    if (d.fileCount) card.append(contents(d));
+    if (d.status === "error") card.append(el("div", "error", d.error || "Something went wrong."));
+    return card;
+  });
+  $("list").replaceChildren(...(cards.length ? cards : [el("div", "empty", "No downloads yet.")]));
+}
+
+async function refresh() {
+  try {
+    const data = await (await fetch("/api/list")).json();
+    if (data.error) throw new Error(data.error);
+    $("folder").textContent = `Saving to ${data.folder}`;
+    $("antivirus").textContent = guards[data.antivirus];
+    render(data.downloads);
+  } catch {
+    $("message").textContent = "Cannot reach the app. Start it again with start.command.";
+    return;
+  }
+  if ($("message").textContent.startsWith("Cannot reach")) $("message").textContent = "";
+}
+
+$("add").onsubmit = async e => {
+  e.preventDefault();
+  const link = $("link").value.trim();
+  if (link && await post("/api/add", { link })) $("link").value = "";
+};
+$("choose").onclick = () => $("file").click();
+$("file").onchange = () => {
+  const file = $("file").files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => post("/api/add-file", { content: reader.result.split(",")[1] || "" });
+  reader.readAsDataURL(file);
+  $("file").value = "";
+};
+$("open").onclick = () => post("/api/open-folder");
+
+(async function poll() { await refresh(); setTimeout(poll, 1000); })();
+</script>
+</body>
+</html>
