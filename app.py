@@ -25,10 +25,17 @@ STATE = Path(os.environ.get("TD_STATE", Path.home() / ".torrent-downloader"))
 PORT = int(os.environ.get("TD_PORT", "8765"))
 ALLOWED_HOSTS = {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
 MAX_BODY = 15 * 1024 * 1024
+PEER_PORTS = os.environ.get("TD_PEER_PORTS", "51413-51423")
+CSP = ("default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
+       "frame-ancestors 'none'; base-uri 'none'")
 
 rpc_url = ""
 rpc_secret = secrets.token_hex(24)
 scanner = None
+engine = None
+awake = None
+marked = set()  # downloads already flagged for Gatekeeper
+stopping = threading.Event()
 
 
 def rpc(method, *params):
@@ -47,8 +54,26 @@ def free_port():
         return s.getsockname()[1]
 
 
+def load_limits():
+    try:
+        saved = json.loads((STATE / "settings.json").read_text())
+        return {k: max(0, int(saved.get(k, 0))) for k in ("down", "up")}
+    except (OSError, ValueError, TypeError, AttributeError):
+        return {"down": 0, "up": 0}
+
+
+def set_limits(data):
+    limits = {k: int(data[k]) for k in ("down", "up")}
+    if not all(0 <= v <= 10_000_000 for v in limits.values()):
+        raise RuntimeError("That speed limit is not valid.")
+    rpc("changeGlobalOption", {"max-overall-download-limit": f"{limits['down']}K",
+                               "max-overall-upload-limit": f"{limits['up']}K"})
+    (STATE / "settings.json").write_text(json.dumps(limits))
+
+
 def start_engine():
     global rpc_url
+    limits = load_limits()
     aria2 = shutil.which("aria2c") or shutil.which("aria2c", path="/opt/homebrew/bin:/usr/local/bin")
     if not aria2:
         sys.exit("aria2 is not installed. Run:  brew install aria2")
@@ -65,30 +90,61 @@ def start_engine():
     config.chmod(0o600)
     config.write_text(f"rpc-secret={rpc_secret}\n")
 
-    engine = subprocess.Popen([
+    process = subprocess.Popen([
         aria2, f"--conf-path={config}", "--enable-rpc", f"--rpc-listen-port={port}",
         "--rpc-max-request-size=25M", f"--dir={DOWNLOADS}",
         f"--input-file={session}", f"--save-session={session}", "--save-session-interval=5",
         "--continue=true", "--bt-save-metadata=true", "--bt-load-saved-metadata=true",
-        "--seed-ratio=1.0", "--seed-time=60",
+        "--seed-ratio=1.0", "--seed-time=60", "--bt-detach-seed-only=true",
+        # Speed: more peers, a known way into DHT, fewer disk writes, no waiting for preallocation.
+        "--bt-max-peers=128", "--bt-request-peer-speed-limit=10M", "--disk-cache=64M",
+        "--file-allocation=none", "--dht-entry-point=dht.transmissionbt.com:6881",
+        f"--listen-port={PEER_PORTS}", f"--dht-listen-port={PEER_PORTS}",
+        # Protection: a downloaded list must not make aria2 fetch more, or send saved passwords.
+        "--follow-metalink=false", "--no-netrc=true",
+        f"--max-overall-download-limit={limits['down']}K", f"--max-overall-upload-limit={limits['up']}K",
         f"--dht-file-path={STATE / 'dht.dat'}", f"--stop-with-process={os.getpid()}",
         "--quiet=true",
     ])
     for _ in range(50):
         try:
             rpc("getVersion")
-            return engine
+            return process
         except (OSError, RuntimeError):
-            if engine.poll() is not None:
+            if process.poll() is not None:
                 break
             time.sleep(0.1)
     sys.exit("Could not start the aria2 engine.")
 
 
+def mark_from_internet(paths):
+    """Flag files like a browser download, so macOS checks programs before opening them."""
+    root = DOWNLOADS.resolve()
+    targets = set()
+    for path in map(Path, paths):
+        if path.is_symlink() or root not in path.resolve().parents or not path.exists():
+            continue
+        targets.add(path)
+        targets.update(p for p in path.parents
+                       if p.suffix.lower() in (".app", ".pkg", ".workflow") and root in p.resolve().parents)
+    value = f"0081;{int(time.time()):x};Torrent for Mac;"
+    for target in targets:
+        subprocess.run(["/usr/bin/xattr", "-w", "com.apple.quarantine", value, str(target)],
+                       capture_output=True, check=False)
+
+
+def all_items():
+    return rpc("tellActive") + rpc("tellWaiting", 0, 200) + rpc("tellStopped", 0, 200)
+
+
+def key_of(d):
+    # The same torrent gets a new id after a restart, but keeps its info hash.
+    return d.get("infoHash") or d["gid"]
+
+
 def list_downloads():
-    items = (rpc("tellActive") + rpc("tellWaiting", 0, 200) + rpc("tellStopped", 0, 200))
     result = []
-    for d in items:
+    for d in all_items():
         # A magnet link first fetches its file list, then hands over to the real download.
         if d.get("followedBy") or d["status"] == "removed":
             continue
@@ -100,18 +156,27 @@ def list_downloads():
         if status == "active" and total and done == total:
             status = "seeding"
         contents, wanted = [], []
-        for f in files if info else []:
+        for f in files:
             path, length = f.get("path", ""), int(f.get("length", 0))
-            if not path or f.get("selected") == "false":
+            if not path or path.startswith("[METADATA]") or f.get("selected") == "false":
                 continue
             wanted.append(path)
             shown_name = os.path.relpath(path, DOWNLOADS)
             contents.append({"name": shown_name, "size": length, "risk": risk(shown_name)})
-        if not info and total and files[0].get("path"):
-            wanted.append(files[0]["path"])
-        scan = scanner.results.get(d["gid"])
-        if status in ("seeding", "complete") and wanted:
-            scan = scanner.submit(d["gid"], wanted, stop_infected)
+        key = key_of(d)
+        # Anything saved under the old id by an earlier version still counts.
+        if scanner.infected(d["gid"]):
+            key = d["gid"]
+        finished = total and done == total and status in ("seeding", "complete", "paused")
+        if finished and wanted:
+            if key not in marked:
+                mark_from_internet(wanted)
+                marked.add(key)
+            scan = scanner.submit(key, wanted)
+        else:
+            scan = scanner.verdict(key)
+        if info and status in ("active", "seeding", "waiting") and scanner.infected(key):
+            stop_infected(key)
         result.append({
             "files": sorted(contents, key=lambda c: not c["risk"])[:200], "fileCount": len(contents),
             "risky": sum(1 for c in contents if c["risk"]), "scan": scan,
@@ -122,17 +187,20 @@ def list_downloads():
     return result
 
 
-def stop_infected(gid):
+def stop_infected(key):
     """Stop sharing a download in which a threat was found."""
     try:
-        rpc("forcePause", gid)
+        for d in rpc("tellActive") + rpc("tellWaiting", 0, 200):
+            if key in (d.get("infoHash"), d["gid"]) and d["status"] != "paused":
+                rpc("forcePause", d["gid"])
         rpc("saveSession")
     except (OSError, RuntimeError):
         pass  # Already finished, so nothing is being shared.
 
 
 def remove(gid):
-    if rpc("tellStatus", gid, ["status"])["status"] in ("active", "waiting", "paused"):
+    status = rpc("tellStatus", gid, ["status", "infoHash", "gid"])
+    if status["status"] in ("active", "waiting", "paused"):
         rpc("forceRemove", gid)
     for _ in range(30):
         try:
@@ -141,6 +209,34 @@ def remove(gid):
         except RuntimeError:
             time.sleep(0.1)
     rpc("saveSession")
+    scanner.forget(key_of(status))
+    marked.discard(key_of(status))
+
+
+def keep_awake(needed):
+    """Stop an idle Mac from sleeping while something is still downloading."""
+    global awake
+    running = awake is not None and awake.poll() is None
+    if needed and not running and os.path.exists("/usr/bin/caffeinate"):
+        awake = subprocess.Popen(["/usr/bin/caffeinate", "-i", "-w", str(engine.pid)])
+    elif not needed and running:
+        awake.terminate()
+        awake.wait()
+
+
+def monitor():
+    """Checks finished downloads even when no window is open."""
+    global engine
+    restarts = 0
+    while not stopping.wait(3):
+        try:
+            if engine.poll() is not None and restarts < 3:
+                restarts += 1
+                engine = start_engine()
+            downloads = list_downloads()
+            keep_awake(any(d["status"] == "active" for d in downloads))
+        except (Exception, SystemExit) as error:  # keep watching whatever happens
+            print(f"Monitor: {error}")
 
 
 def act(path, data):
@@ -155,11 +251,14 @@ def act(path, data):
     elif path == "/api/pause":
         rpc("forcePause", data["id"])
     elif path == "/api/resume":
-        if scanner.results.get(data["id"], {}).get("state") == "infected":
+        status = rpc("tellStatus", data["id"], ["infoHash", "gid"])
+        if scanner.infected(key_of(status)) or scanner.infected(data["id"]):
             raise RuntimeError("A threat was found, so this download stays stopped.")
         rpc("unpause", data["id"])
     elif path == "/api/remove":
         remove(data["id"])
+    elif path == "/api/limits":
+        set_limits(data)
     elif path == "/api/open-folder":
         subprocess.run(["open", str(DOWNLOADS)], check=False)
     else:
@@ -173,6 +272,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
+        # No other page may put this one in a frame and trick clicks on it.
+        self.send_header("Content-Security-Policy", CSP)
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("X-Content-Type-Options", "nosniff")
         self.end_headers()
         self.wfile.write(data)
 
@@ -190,7 +293,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send(200, (HERE / "public" / "index.html").read_bytes(), "text/html; charset=utf-8")
         elif self.path == "/api/list":
             try:
-                self.send(200, {"folder": str(DOWNLOADS), "antivirus": scanner.status(), "downloads": list_downloads()})
+                self.send(200, {"folder": str(DOWNLOADS), "antivirus": scanner.status(),
+                                "limits": load_limits(), "downloads": list_downloads()})
             except (OSError, RuntimeError) as error:
                 self.send(500, {"error": str(error)})
         else:
@@ -230,9 +334,9 @@ def main():
     except OSError:
         print(f"Port {PORT} is busy. The app may already be running: {url}")
         sys.exit(1)
+    global engine, scanner
     engine = start_engine()
-    global scanner
-    scanner = Scanner(STATE)
+    scanner = Scanner(STATE, on_infected=stop_infected)
 
     def stop(*_):
         raise KeyboardInterrupt
@@ -245,11 +349,17 @@ def main():
         threading.Thread(target=watch_parent, args=(int(os.environ["TD_PARENT"]),), daemon=True).start()
     if "--no-browser" not in sys.argv:
         threading.Timer(0.3, webbrowser.open, [url]).start()
+    watcher = threading.Thread(target=monitor, daemon=True)
+    watcher.start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
+        stopping.set()
+        watcher.join(timeout=5)
+        scanner.shutdown()
+        keep_awake(False)
         try:
             rpc("saveSession")
             rpc("shutdown")

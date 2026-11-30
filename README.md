@@ -5,42 +5,87 @@ A small torrent downloader for macOS with a built-in virus check. It is a regula
 - Add a magnet link, a `.torrent` file or the web address of one
 - See progress, speed and peers; pause, resume, remove
 - See what is inside a torrent as soon as its file list arrives, with warnings for files that can run code (for example `movie.mp4.exe`)
+- Speed limits, drag and drop, and the Mac stays awake while downloading
+- Finished files get the same "downloaded from the internet" mark that browsers set, which macOS Gatekeeper looks at
+- Magnet links and `.torrent` files opened from other apps ask before they start
 - Every finished download is checked with [ClamAV](https://www.clamav.net/). A file with a threat is moved to quarantine and the torrent stops sharing
 
 ## Install
 
-You need [Homebrew](https://brew.sh), the Xcode command line tools (`xcode-select --install`) and Python 3.9 or newer.
+For macOS 13 or newer. Open the **Terminal** app and run these one at a time.
+
+1. Install [Homebrew](https://brew.sh) if you do not have it (the command is on its front page).
+2. Install Apple's developer tools (skip if it says they are already installed):
+
+```bash
+xcode-select --install
+```
+
+3. Install the download engine and the antivirus:
 
 ```bash
 brew install aria2 clamav
 ```
 
+4. Download the app's code:
+
 ```bash
 git clone https://github.com/roooff/torrent-downloader.git
 ```
+
+5. Build it:
 
 ```bash
 ./torrent-downloader/build.sh
 ```
 
-This builds **Torrent for Mac** and puts it in Applications. Open it like any other app. It also accepts `.torrent` files and magnet links. Closing the window keeps downloads running; quit with Cmd+Q.
+**Torrent for Mac** is now in Applications. On the first start the virus list is downloaded (about 110 MB).
 
-Without building, `start.command` runs the same thing in your browser at http://127.0.0.1:8765.
+To update later:
 
-Files are saved to `~/Downloads/Torrents`. On the first start the virus list is downloaded (about 110 MB) and updated on later starts.
+```bash
+cd torrent-downloader && git pull && ./build.sh
+```
 
-## 🇧🇬 Накратко
+## How to download a torrent
 
-Инсталирай с `brew install aria2 clamav`, изтегли проекта и пусни `build.sh`. Програмата **Torrent for Mac** се появява в Applications. Свалените файлове са в `Downloads/Torrents`. Всеки завършен торент се проверява за вируси.
+1. Open **Torrent for Mac**.
+2. Paste a magnet link (or the web address of a `.torrent` file) and press **Download**. You can also press **Open .torrent file…** or drag the file into the window.
+3. Wait. Press **What is inside** to see the files and any warnings.
+4. When it finishes, wait for the virus check result. Then press **Show folder**; files are in `Downloads/Torrents`.
+
+Closing the window keeps downloads running. Quit with Cmd+Q.
+
+Without building the app, `start.command` runs the same thing in your browser at http://127.0.0.1:8765.
+
+## 🇧🇬 На български
+
+**Инсталиране** (macOS 13 или по-нов, в програмата Terminal):
+
+1. Инсталирай [Homebrew](https://brew.sh), ако го нямаш.
+2. `xcode-select --install`
+3. `brew install aria2 clamav`
+4. `git clone https://github.com/roooff/torrent-downloader.git`
+5. `./torrent-downloader/build.sh`
+
+Програмата **Torrent for Mac** се появява в Applications.
+
+**Теглене:** отвори програмата, постави магнет линк и натисни **Download** (или влачи `.torrent` файл в прозореца). Изчакай проверката за вируси, после натисни **Show folder**. Файловете са в `Downloads/Torrents`. Тегли само неща, за които имаш право.
 
 ## What the virus check can and cannot do
 
 - Files are checked **after** the download finishes. Half-downloaded files cannot be checked reliably. Warnings based on file names appear earlier.
 - No antivirus catches everything. "No threats found" is not a guarantee.
-- Files over 2 GB are not checked, and the app says so.
+- Files over 2 GB and password-protected archives are not fully checked, and the app says so.
 - Quarantined files are kept in `~/.torrent-downloader/quarantine`.
 
+## Faster downloads
+
+Speed mostly depends on how many people share the torrent and on your connection. To let more of them reach you, you can forward TCP and UDP port 51413 on your router to your Mac, and allow `aria2c` if the macOS firewall asks.
+
 ## Privacy and the law
+
+To find other peers the app contacts the public DHT node `dht.transmissionbt.com`.
 
 Other people in a torrent can see your IP address. This app does not hide it.
 

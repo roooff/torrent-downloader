@@ -33,6 +33,9 @@
   summary { cursor:pointer; color:var(--muted); }
   li { overflow-wrap:anywhere; }
   footer { color:var(--muted); font-size:13px; margin-top:20px; }
+  select { font:inherit; font-size:13px; margin-left:4px; }
+  .limits { display:flex; gap:16px; flex-wrap:wrap; margin-top:10px; }
+  body.dragging main { outline:2px dashed var(--accent); outline-offset:-8px; border-radius:12px; }
 </style>
 </head>
 <body>
@@ -49,6 +52,11 @@
   <div id="list"></div>
   <footer>
     <div class="row"><span id="folder"></span><button type="button" id="open">Show folder</button></div>
+    <div class="limits">
+      <label>Download limit <select id="down"></select></label>
+      <label>Upload limit <select id="up"></select></label>
+    </div>
+    <p>You can also drag a .torrent file or a magnet link into this window.</p>
     <p>Finished torrents keep sharing until they have uploaded as much as they downloaded, or for 60 minutes. Removing a download keeps its files on disk.</p>
   </footer>
 </main>
@@ -166,10 +174,19 @@ function render(downloads) {
   $("list").replaceChildren(...(cards.length ? cards : [el("div", "empty", "No downloads yet.")]));
 }
 
+const speeds = [0, 100, 500, 1024, 2048, 5120, 10240];   // KB/s, 0 means no limit
+for (const id of ["down", "up"]) {
+  for (const kb of speeds) $(id).add(new Option(kb ? `${size(kb * 1024)}/s` : "None", kb));
+  $(id).onchange = () => post("/api/limits", { down:+$("down").value, up:+$("up").value });
+}
+
 async function refresh() {
   try {
     const data = await (await fetch("/api/list")).json();
-    if (data.error) throw new Error(data.error);
+    if (data.error) { $("message").textContent = data.error; return; }
+    for (const id of ["down", "up"]) {
+      if (document.activeElement !== $(id)) $(id).value = data.limits[id];
+    }
     $("folder").textContent = `Saving to ${data.folder}`;
     $("antivirus").textContent = guards[data.antivirus];
     render(data.downloads);
@@ -186,13 +203,25 @@ $("add").onsubmit = async e => {
   if (link && await post("/api/add", { link })) $("link").value = "";
 };
 $("choose").onclick = () => $("file").click();
-$("file").onchange = () => {
-  const file = $("file").files[0];
-  if (!file) return;
+function addFile(file) {
   const reader = new FileReader();
   reader.onload = () => post("/api/add-file", { content: reader.result.split(",")[1] || "" });
   reader.readAsDataURL(file);
+}
+$("file").onchange = () => {
+  if ($("file").files[0]) addFile($("file").files[0]);
   $("file").value = "";
+};
+document.ondragover = e => { e.preventDefault(); document.body.classList.add("dragging"); };
+document.ondragleave = e => { if (!e.relatedTarget) document.body.classList.remove("dragging"); };
+document.ondrop = e => {
+  e.preventDefault();
+  document.body.classList.remove("dragging");
+  const files = [...e.dataTransfer.files].filter(f => f.name.toLowerCase().endsWith(".torrent"));
+  const text = e.dataTransfer.getData("text").trim();
+  if (files.length) files.forEach(addFile);
+  else if (text.startsWith("magnet:?")) post("/api/add", { link:text });
+  else $("message").textContent = "Only .torrent files and magnet links can be dropped here.";
 };
 $("open").onclick = () => post("/api/open-folder");
 

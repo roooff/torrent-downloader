@@ -76,11 +76,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
         NSApp.terminate(nil)
     }
 
+    func tell(_ title: String, _ detail: String = "") {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = detail
+        alert.runModal()
+    }
+
+    // A web page can open a magnet link by itself, so nothing starts without a yes.
+    func confirm(_ url: URL) -> Bool {
+        let parts = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        let name = url.isFileURL ? url.lastPathComponent
+            : parts?.queryItems?.first(where: { $0.name == "dn" })?.value ?? "Unnamed magnet link"
+        let alert = NSAlert()
+        alert.messageText = "Download this torrent?"
+        alert.informativeText = String(name.prefix(200))
+        let yes = alert.addButton(withTitle: "Download")
+        let no = alert.addButton(withTitle: "Cancel")
+        yes.keyEquivalent = ""
+        no.keyEquivalent = "\r"
+        return alert.runModal() == .alertFirstButtonReturn
+    }
+
     func add(_ url: URL) {
+        if !confirm(url) { return }
         var path = "api/add"
         var body = ["link": url.absoluteString]
         if url.isFileURL {
-            guard let data = try? Data(contentsOf: url), data.count < 10_000_000 else { return }
+            guard let data = try? Data(contentsOf: url), data.count < 11_000_000 else {
+                return tell("This torrent could not be added", "The file cannot be read or is too large.")
+            }
             path = "api/add-file"
             body = ["content": data.base64EncodedString()]
         }
@@ -88,14 +113,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
         request.httpMethod = "POST"
         request.setValue("1", forHTTPHeaderField: "X-Torrent-App")
         request.httpBody = try? JSONSerialization.data(withJSONObject: body)
-        URLSession.shared.dataTask(with: request) { _, response, _ in
-            if (response as? HTTPURLResponse)?.statusCode != 200 {
-                DispatchQueue.main.async {
-                    let alert = NSAlert()
-                    alert.messageText = "This torrent could not be added"
-                    alert.runModal()
-                }
-            }
+        URLSession.shared.dataTask(with: request) { data, response, error in
+            if (response as? HTTPURLResponse)?.statusCode == 200 { return }
+            let reply = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+            let reason = reply?["error"] as? String ?? error?.localizedDescription ?? ""
+            DispatchQueue.main.async { self.tell("This torrent could not be added", reason) }
         }.resume()
     }
 
